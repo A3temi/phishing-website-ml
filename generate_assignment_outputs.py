@@ -26,7 +26,7 @@ OUTPUT_DIR = ROOT / "outputs_phishing"
 
 def execute_notebook():
     notebook = json.loads(NOTEBOOK.read_text(encoding="utf-8"))
-    namespace = {"__name__": "__main__"}
+    namespace = {"__name__": "__main__", "__file__": str(NOTEBOOK)}
     for index, cell in enumerate(notebook["cells"]):
         if cell.get("cell_type") != "code":
             continue
@@ -67,6 +67,7 @@ def curate(namespace):
     cluster_feature_profile = namespace["cluster_feature_profile"]
     proj = namespace["proj"]
     cluster_ids = namespace["cluster_ids"]
+    kmeans = namespace["kmeans"]
     best_k = namespace["best_k"]
     cv_scores = namespace["cv_scores"]
     search = namespace["search"]
@@ -241,6 +242,24 @@ def curate(namespace):
 
     # Part E: clustering results and figures.
     cluster_scores.to_csv(OUTPUT_DIR / "10_cluster_selection_scores.csv", index=False)
+
+    # Show the two-dimensional feature structure before cluster membership is
+    # displayed. This is an unlabeled PCA projection: the target label is not
+    # used, and no cluster colours are applied yet.
+    fig, ax = plt.subplots(figsize=(7, 5))
+    ax.scatter(proj[:, 0], proj[:, 1], s=8, alpha=.35, color="#4C78A8")
+    ax.set_title("PCA projection before K-Means assignment")
+    ax.set_xlabel("PCA component 1")
+    ax.set_ylabel("PCA component 2")
+    ax.text(
+        .02, .98, "Unlabelled feature space", transform=ax.transAxes,
+        va="top", ha="left", fontsize=9,
+        bbox={"boxstyle": "round", "facecolor": "white", "alpha": .8},
+    )
+    fig.tight_layout()
+    fig.savefig(OUTPUT_DIR / "10_cluster_raw_pca_scatter.png", dpi=180)
+    plt.close(fig)
+
     fig, axes = plt.subplots(1, 2, figsize=(10, 4))
     axes[0].plot(cluster_scores["K"], cluster_scores["Inertia"], "o-")
     axes[0].set_title("Elbow method")
@@ -255,12 +274,29 @@ def curate(namespace):
     plt.close(fig)
     profile.reset_index().to_csv(OUTPUT_DIR / "12_cluster_profiles.csv", index=False)
     cluster_feature_profile.reset_index().to_csv(OUTPUT_DIR / "13_cluster_feature_profiles.csv", index=False)
-    fig, ax = plt.subplots(figsize=(7, 5))
-    scatter = ax.scatter(proj[:, 0], proj[:, 1], c=cluster_ids, s=8, alpha=.55, cmap="tab10")
-    ax.set_title(f"K-Means feature clusters (K={best_k})")
+    fig, ax = plt.subplots(figsize=(8, 5.5))
+    cluster_colors = ["#4C78A8", "#E45756", "#59A14F", "#F28E2B", "#B279A2", "#76B7B2"]
+    cluster_table = pd.DataFrame({"Cluster": cluster_ids, "Phishing": namespace["y_cluster_for_interpretation"].to_numpy()})
+    for cluster_id in sorted(np.unique(cluster_ids)):
+        mask = cluster_ids == cluster_id
+        phishing_rate = 100 * cluster_table.loc[mask, "Phishing"].mean()
+        ax.scatter(
+            proj[mask, 0], proj[mask, 1], s=12, alpha=.55,
+            color=cluster_colors[int(cluster_id) % len(cluster_colors)],
+            label=f"Cluster {cluster_id} (n={mask.sum()}, phishing={phishing_rate:.1f}%)",
+        )
+    # Project the K-Means centroids into the same PCA display space.
+    pca_model = namespace["PCA"](n_components=2, random_state=RANDOM_STATE).fit(namespace["Z"])
+    centroid_projection = pca_model.transform(kmeans.cluster_centers_)
+    ax.scatter(
+        centroid_projection[:, 0], centroid_projection[:, 1],
+        marker="X", s=150, color="black", edgecolor="white", linewidth=.8,
+        label="K-Means centroids",
+    )
+    ax.set_title(f"K-Means cluster assignments and centroids (K={best_k})")
     ax.set_xlabel("PCA component 1")
     ax.set_ylabel("PCA component 2")
-    fig.colorbar(scatter, ax=ax, label="Cluster")
+    ax.legend(fontsize=8, loc="best")
     fig.tight_layout()
     fig.savefig(OUTPUT_DIR / "14_cluster_pca_visualization.png", dpi=180)
     plt.close(fig)
@@ -388,6 +424,82 @@ def curate(namespace):
         "Random Forest (URL-only structural features)", url_only_model,
         X_test[url_only_features], y_test,
     )[0]
+    url_only_lr_model = namespace["lr_pipeline"]()
+    url_only_lr_model.fit(namespace["X_train"][url_only_features], namespace["y_train"])
+    url_only_lr_result = evaluate_model(
+        "Logistic Regression (URL-only structural features)", url_only_lr_model,
+        X_test[url_only_features], y_test,
+    )[0]
+
+    # Keep the Section 7 table and figures consistent: both baseline models
+    # are shown with all features and with the URL-only structural feature set.
+    supervised_results = pd.DataFrame([
+        baseline_results.loc["Logistic Regression (baseline)"].to_dict() | {
+            "Model": "Logistic Regression (all 50 features)"
+        },
+        baseline_results.loc["Random Forest (baseline)"].to_dict() | {
+            "Model": "Random Forest (all 50 features)"
+        },
+        url_only_lr_result,
+        url_only_result,
+    ])
+    supervised_results.to_csv(OUTPUT_DIR / "07_baseline_model_results.csv", index=False)
+
+    classification_rows = []
+    supervised_specs = [
+        ("Logistic Regression (all 50 features)", models["Logistic Regression (baseline)"], X_test),
+        ("Random Forest (all 50 features)", models["Random Forest (baseline)"], X_test),
+        ("Logistic Regression (URL-only structural features)", url_only_lr_model, X_test[url_only_features]),
+        ("Random Forest (URL-only structural features)", url_only_model, X_test[url_only_features]),
+    ]
+    for name, fitted_model, X_evaluate in supervised_specs:
+        predictions = fitted_model.predict(X_evaluate)
+        report = classification_report(
+            y_test, predictions, labels=[0, 1],
+            target_names=["Legitimate", "Phishing"],
+            output_dict=True, zero_division=0,
+        )
+        for class_name in ["Legitimate", "Phishing"]:
+            classification_rows.append({
+                "Model": name,
+                "Class": class_name,
+                "Precision": report[class_name]["precision"],
+                "Recall": report[class_name]["recall"],
+                "F1": report[class_name]["f1-score"],
+                "Support": int(report[class_name]["support"]),
+            })
+    pd.DataFrame(classification_rows).to_csv(OUTPUT_DIR / "07_classification_reports.csv", index=False)
+
+    fig, axes = plt.subplots(2, 2, figsize=(10, 8))
+    for ax, (name, fitted_model, X_evaluate) in zip(axes.ravel(), supervised_specs):
+        predictions = fitted_model.predict(X_evaluate)
+        matrix = namespace["confusion_matrix"](y_test, predictions, labels=[0, 1])
+        ConfusionMatrixDisplay.from_predictions(
+            y_test, predictions, labels=[0, 1],
+            display_labels=["Legitimate", "Phishing"], ax=ax, colorbar=False,
+            values_format="d",
+        )
+        ax.set_title(f"{name}\nFP={matrix[0, 1]}, FN={matrix[1, 0]}", fontsize=10)
+    fig.tight_layout()
+    fig.savefig(OUTPUT_DIR / "08_supervised_confusion_matrices.png", dpi=180)
+    plt.close(fig)
+
+    fig, ax = plt.subplots(figsize=(8, 6))
+    for name, fitted_model, X_evaluate in supervised_specs:
+        probability = fitted_model.predict_proba(X_evaluate)[:, 1]
+        false_positive_rate, true_positive_rate, _ = roc_curve(y_test, probability)
+        ax.plot(
+            false_positive_rate, true_positive_rate,
+            label=f"{name} (AUC={roc_auc_score(y_test, probability):.4f})",
+        )
+    ax.plot([0, 1], [0, 1], "--", color="grey", label="Chance")
+    ax.set_xlabel("False positive rate")
+    ax.set_ylabel("True positive rate")
+    ax.set_title("ROC curves: full-feature and URL-only models")
+    ax.legend(fontsize=8)
+    fig.tight_layout()
+    fig.savefig(OUTPUT_DIR / "09_supervised_roc_curves.png", dpi=180)
+    plt.close(fig)
 
     reduced_results = pd.DataFrame([
         {"Feature_set": "49 features; URLSimilarityIndex removed", **similarity_reduced_result},
@@ -545,6 +657,12 @@ def curate(namespace):
             "Model": "Random Forest",
             "Paper_accuracy": 0.9333,
             "Our_closest_protocol_accuracy": paper_rf_result["Accuracy"],
+            "Paper_precision": 0.9231,
+            "Our_closest_protocol_precision": paper_rf_result["Precision_phishing"],
+            "Paper_recall": 0.9524,
+            "Our_closest_protocol_recall": paper_rf_result["Recall_phishing"],
+            "Paper_specificity": 0.9123,
+            "Our_closest_protocol_specificity": paper_rf_result["Specificity_legitimate"],
             "Paper_F1": 0.9375,
             "Our_closest_protocol_F1": paper_rf_result["F1_phishing"],
             "Our_test_rows": len(paper_y_test),
@@ -553,12 +671,39 @@ def curate(namespace):
             "Model": "Logistic Regression",
             "Paper_accuracy": 0.6583,
             "Our_closest_protocol_accuracy": paper_lr_result["Accuracy"],
+            "Paper_precision": 0.8667,
+            "Our_closest_protocol_precision": paper_lr_result["Precision_phishing"],
+            "Paper_recall": 0.6118,
+            "Our_closest_protocol_recall": paper_lr_result["Recall_phishing"],
+            "Paper_specificity": 0.7714,
+            "Our_closest_protocol_specificity": paper_lr_result["Specificity_legitimate"],
             "Paper_F1": 0.7172,
             "Our_closest_protocol_F1": paper_lr_result["F1_phishing"],
             "Our_test_rows": len(paper_y_test),
         },
     ])
     paper_protocol.to_csv(OUTPUT_DIR / "24_paper_protocol_reproduction.csv", index=False)
+
+    # Make the report-facing comparison artifact use the same closest-paper
+    # protocol as the detailed audit above, rather than the cleaned/deduplicated
+    # project baseline used in the other experiments.
+    paper_comparison = paper_protocol.rename(columns={
+        "Paper_accuracy": "Paper_Accuracy",
+        "Our_closest_protocol_accuracy": "Our_Accuracy",
+        "Paper_precision": "Paper_Precision",
+        "Our_closest_protocol_precision": "Our_Precision",
+        "Paper_recall": "Paper_Recall",
+        "Our_closest_protocol_recall": "Our_Recall",
+        "Paper_specificity": "Paper_Specificity",
+        "Our_closest_protocol_specificity": "Our_Specificity",
+        "Paper_F1": "Paper_F1",
+        "Our_closest_protocol_F1": "Our_F1",
+    })[[
+        "Model", "Paper_Accuracy", "Our_Accuracy", "Paper_Precision",
+        "Our_Precision", "Paper_Recall", "Our_Recall", "Paper_Specificity",
+        "Our_Specificity", "Paper_F1", "Our_F1", "Our_test_rows",
+    ]]
+    paper_comparison.to_csv(OUTPUT_DIR / "22_paper_comparison.csv", index=False)
     paper_protocol_notes = pd.DataFrame([
         {"Setting": "Dataset rows", "Paper_statement": "235,795 rows", "Implemented": "235,795 original rows; no URL deduplication"},
         {"Setting": "Features", "Paper_statement": "54 features; categorical fields encoded", "Implemented": "50 numeric predictors; exact categorical encoding not specified in paper"},
@@ -582,6 +727,7 @@ def curate(namespace):
         {"Artifact": "08_supervised_confusion_matrices.png", "Report_section": "7 Supervised results", "Use": "False positives and false negatives"},
         {"Artifact": "09_supervised_roc_curves.png", "Report_section": "7 Supervised results", "Use": "ROC curves and AUC"},
         {"Artifact": "10_cluster_selection_scores.csv / 11_cluster_selection.png", "Report_section": "8.2 Choosing K", "Use": "Elbow and silhouette evidence"},
+        {"Artifact": "10_cluster_raw_pca_scatter.png", "Report_section": "8.1 Clustering preparation", "Use": "Unlabelled PCA projection before K-Means assignment"},
         {"Artifact": "12_cluster_profiles.csv / 13_cluster_feature_profiles.csv", "Report_section": "8.4 Cluster interpretation", "Use": "Cluster size and feature profiles"},
         {"Artifact": "14_cluster_pca_visualization.png", "Report_section": "8.3 Cluster visualization", "Use": "PCA cluster plot"},
         {"Artifact": "15_cross_validation_results.csv", "Report_section": "9.1 Cross-validation", "Use": "Fold scores, mean, and standard deviation"},
@@ -607,8 +753,5 @@ def curate(namespace):
 
 if __name__ == "__main__":
     namespace = execute_notebook()
-    # The final notebook cell performs curation when the notebook is run
-    # normally. Keep this fallback for older copies of the notebook.
-    if not (OUTPUT_DIR / "23_artifact_guide.csv").exists():
-        clean_outputs()
-        curate(namespace)
+    clean_outputs()
+    curate(namespace)

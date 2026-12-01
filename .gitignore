@@ -9,6 +9,13 @@ __pycache__/
 # Assignment documents are kept locally, not in the code repository
 *.docx
 
+# Optional or duplicate generated outputs
+/outputs_phishing/02_feature_audit.csv
+/outputs_phishing/21_improvement_comparison.png
+/outputs_phishing/23_artifact_guide.csv
+/outputs_phishing/24_paper_protocol_reproduction.csv
+/outputs_phishing/README.md
+
 # Editor and OS files
 .vscode/
 .idea/

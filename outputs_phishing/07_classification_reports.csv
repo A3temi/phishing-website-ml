@@ -1,5 +1,9 @@
 Model,Class,Precision,Recall,F1,Support
-Logistic Regression (baseline),Legitimate,0.9997034620802135,1.0,0.9998517090531623,26970
-Logistic Regression (baseline),Phishing,1.0,0.9996020692399522,0.9998009950248756,20104
-Random Forest (baseline),Legitimate,0.9999258490286222,1.0,0.9999629231396685,26970
-Random Forest (baseline),Phishing,1.0,0.9999005173099881,0.9999502561806696,20104
+Logistic Regression (all 50 features),Legitimate,0.9997034620802135,1.0,0.9998517090531623,26970
+Logistic Regression (all 50 features),Phishing,1.0,0.9996020692399522,0.9998009950248756,20104
+Random Forest (all 50 features),Legitimate,0.9999258490286222,1.0,0.9999629231396685,26970
+Random Forest (all 50 features),Phishing,1.0,0.9999005173099881,0.9999502561806696,20104
+Logistic Regression (URL-only structural features),Legitimate,0.9938080495356038,0.9997775305895439,0.996783852722635,26970
+Logistic Regression (URL-only structural features),Phishing,0.999699127469662,0.9916434540389972,0.9956549967537333,20104
+Random Forest (URL-only structural features),Legitimate,0.9960088691796009,0.9993325917686318,0.9976679622431982,26970
+Random Forest (URL-only structural features),Phishing,0.9991006295593085,0.9946279347393554,0.9968592651677551,20104
